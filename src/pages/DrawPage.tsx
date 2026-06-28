@@ -18,6 +18,12 @@ export default function DrawPage({ onCharactersChanged, onNavigate }: DrawPagePr
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [message, setMessage] = useState("");
 
+  const resetAnalysis = () => {
+    setStats(null);
+    setPersonality(null);
+    setPreviewUrl(null);
+  };
+
   const analyze = () => {
     const trimmedName = name.trim();
 
@@ -102,7 +108,7 @@ export default function DrawPage({ onCharactersChanged, onNavigate }: DrawPagePr
               onChange={(event) => setName(event.target.value)}
             />
           </label>
-          <DrawingCanvas ref={canvasRef} />
+          <DrawingCanvas ref={canvasRef} onCanvasChange={resetAnalysis} />
         </div>
 
         <aside className="confirm-panel">

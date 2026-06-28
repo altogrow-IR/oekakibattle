@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { floodFillImageData } from "../utils/floodFill";
 
 export type DrawingCanvasHandle = {
@@ -10,6 +10,7 @@ export type DrawingCanvasHandle = {
 const CANVAS_SIZE = 512;
 const SAVE_SIZE = 256;
 const FILL_TOLERANCE = 32;
+const MAX_UNDO_HISTORY = 30;
 const colors = [
   { label: "黒", value: "#1f2937" },
   { label: "白", value: "#ffffff" },
@@ -38,6 +39,10 @@ const colors = [
 ] as const;
 type DrawingTool = "pen" | "eraser" | "fill";
 
+type DrawingCanvasProps = {
+  onCanvasChange?: () => void;
+};
+
 const getCanvasPoint = (canvas: HTMLCanvasElement, event: React.PointerEvent<HTMLCanvasElement>) => {
   const rect = canvas.getBoundingClientRect();
 
@@ -60,14 +65,93 @@ const prepareContext = (
   context.globalCompositeOperation = tool === "eraser" ? "destination-out" : "source-over";
 };
 
-const DrawingCanvas = forwardRef<DrawingCanvasHandle>(function DrawingCanvas(_, ref) {
+const isTypingTarget = (target: EventTarget | null) => {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+
+  return Boolean(
+    target.closest("input, textarea, select") ||
+      target.isContentEditable ||
+      target.closest("[contenteditable='true']"),
+  );
+};
+
+const cloneImageData = (imageData: ImageData) =>
+  new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
+
+const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(function DrawingCanvas(
+  { onCanvasChange },
+  ref,
+) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const historyRef = useRef<ImageData[]>([]);
   const [color, setColor] = useState<string>(colors[0].value);
   const [brushSize, setBrushSize] = useState(18);
   const [tool, setTool] = useState<DrawingTool>("pen");
   const [toolMessage, setToolMessage] = useState("");
+  const [canUndo, setCanUndo] = useState(false);
+
+  const updateCanUndo = () => {
+    setCanUndo(historyRef.current.length > 0);
+  };
+
+  const pushSnapshot = (snapshot: ImageData) => {
+    historyRef.current.push(snapshot);
+
+    if (historyRef.current.length > MAX_UNDO_HISTORY) {
+      historyRef.current.shift();
+    }
+
+    updateCanUndo();
+  };
+
+  const saveSnapshot = () => {
+    const canvas = canvasRef.current;
+    const context = canvas?.getContext("2d", { willReadFrequently: true });
+
+    if (!canvas || !context) {
+      return;
+    }
+
+    pushSnapshot(context.getImageData(0, 0, canvas.width, canvas.height));
+  };
+
+  const undo = () => {
+    const canvas = canvasRef.current;
+    const context = canvas?.getContext("2d");
+    const previous = historyRef.current.pop();
+
+    if (!canvas || !context || !previous) {
+      updateCanUndo();
+      return;
+    }
+
+    context.putImageData(previous, 0, 0);
+    updateCanUndo();
+    setToolMessage("");
+    onCanvasChange?.();
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!canUndo || event.key.toLowerCase() !== "z" || (!event.ctrlKey && !event.metaKey)) {
+        return;
+      }
+
+      if (event.shiftKey || event.altKey || isTypingTarget(event.target)) {
+        return;
+      }
+
+      event.preventDefault();
+      undo();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [canUndo, onCanvasChange]);
 
   useImperativeHandle(ref, () => ({
     getImageData: () => {
@@ -117,6 +201,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle>(function DrawingCanvas(_, 
 
     if (tool === "fill") {
       const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+      const beforeFill = cloneImageData(imageData);
       const result = floodFillImageData({
         imageData,
         startX: point.x,
@@ -126,8 +211,10 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle>(function DrawingCanvas(_, 
       });
 
       if (result.filled) {
+        pushSnapshot(beforeFill);
         context.putImageData(imageData, 0, 0);
         setToolMessage("");
+        onCanvasChange?.();
       } else if (result.reason === "blank") {
         setToolMessage("まだ線が描かれていません。先に絵を描いてください。");
       }
@@ -136,6 +223,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle>(function DrawingCanvas(_, 
     }
 
     canvas.setPointerCapture(event.pointerId);
+    saveSnapshot();
     prepareContext(context, color, brushSize, tool);
     context.beginPath();
     context.moveTo(point.x, point.y);
@@ -172,6 +260,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle>(function DrawingCanvas(_, 
 
     isDrawingRef.current = false;
     lastPointRef.current = null;
+    onCanvasChange?.();
   };
 
   const clearCanvas = () => {
@@ -183,7 +272,9 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle>(function DrawingCanvas(_, 
     const context = canvas?.getContext("2d");
 
     if (canvas && context) {
+      saveSnapshot();
       context.clearRect(0, 0, canvas.width, canvas.height);
+      onCanvasChange?.();
     }
   };
 
@@ -274,6 +365,9 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle>(function DrawingCanvas(_, 
         </label>
 
         <div className="tool-actions">
+          <button className="secondary-button" type="button" onClick={undo} disabled={!canUndo}>
+            ↶ 戻す
+          </button>
           <button className="danger-button" type="button" onClick={clearCanvas}>
             全消し
           </button>
