@@ -1,9 +1,11 @@
+import { battleRules } from '../utils/battle';
+
 type TensionGaugeProps = {
   mashBonus: number;
 };
 
 export default function TensionGauge({ mashBonus }: TensionGaugeProps) {
-  const percentage = Math.round((Math.min(0.2, Math.max(0, mashBonus)) / 0.2) * 100);
+  const percentage = Math.round((Math.min(battleRules.maxTension, Math.max(0, mashBonus)) / battleRules.maxTension) * 100);
 
   return (
     <div className={percentage >= 100 ? "tension-gauge is-max" : "tension-gauge"}>

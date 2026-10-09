@@ -23,6 +23,9 @@ function isCharacter(value: unknown): value is Character {
     typeof candidate.imageDataUrl === "string" &&
     typeof candidate.level === "number" &&
     typeof candidate.exp === "number" &&
+    Number.isFinite(candidate.level) && candidate.level >= 1 && candidate.level <= 50 &&
+    Number.isFinite(candidate.exp) && candidate.exp >= 0 &&
+    (candidate.defeatedCpuIds === undefined || (Array.isArray(candidate.defeatedCpuIds) && candidate.defeatedCpuIds.every(id => typeof id === 'string'))) &&
     (
       candidate.personality === undefined ||
       candidate.personality === "power" ||
@@ -164,8 +167,8 @@ export function updateCharacter(character: Character): SaveCharacterResult {
   return { ok: true, characters: nextCharacters };
 }
 
-export function deleteCharacter(characterId: string): Character[] {
+export function deleteCharacter(characterId: string): SaveCharacterResult {
   const nextCharacters = loadCharacters().filter((character) => character.id !== characterId);
-  persistCharacters(nextCharacters);
-  return nextCharacters;
+  if (!persistCharacters(nextCharacters)) return { ok: false, reason: 'storage', message: '削除を保存できませんでした。キャラクターは残しています。再度お試しください。' };
+  return { ok: true, characters: nextCharacters };
 }

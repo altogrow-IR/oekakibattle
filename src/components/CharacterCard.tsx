@@ -5,6 +5,7 @@ import { getBattleCharacterImage, isCpuOnlyCharacter } from "../types/cpuCharact
 import { inferPersonalityFromStats } from "../utils/statPersonality";
 import { getRequiredExp } from "../utils/level";
 import StatPanel from "./StatPanel";
+import ExperienceBar from './ExperienceBar';
 
 type CharacterCardProps = {
   character: BattleCharacter;
@@ -68,6 +69,7 @@ export default function CharacterCard({
           <StatPanel stats={character.stats} personality={personality} compact />
         </div>
       </button>
+      {!isCpuOnly ? <ExperienceBar character={character} /> : null}
       {onDelete && !isCpuOnly ? (
         <button className="danger-button" type="button" onClick={() => onDelete(character)}>
           削除

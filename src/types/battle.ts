@@ -12,6 +12,9 @@ export type BattleOutcome = "win" | "lose";
 
 export type FighterAnimationState = "idle" | "attack" | "hit" | "win" | "lose";
 
+export type CpuCharge = { id: number; name: string; durationMs: number; hits: number };
+export type CombatEffect = { id: string; kind: 'special' | 'cpu-special' | 'guard-hit' | 'interrupt'; label: string };
+
 export type DamagePopup = {
   id: string;
   target: "player" | "cpu";
@@ -28,6 +31,8 @@ export type BattleResult = {
   levelAfter: number;
   statGains: CharacterStats;
   updatedCharacter: Character;
+  firstVictory?: boolean;
+  firstVictoryBonus?: number;
 };
 
 export type DamageResult = {

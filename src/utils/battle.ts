@@ -1,6 +1,24 @@
 import type { BattleDifficulty, DamageResult } from "../types/battle";
 import type { CharacterStats } from "../types/character";
 
+export const battleRules = {
+  maxTension: 0.2,
+  tensionPerTap: 0.03,
+  tensionDecay: 0.02,
+  specialMultiplier: 2.2,
+  cpuSpecialMultiplier: 2,
+  cpuAttacksBeforeCharge: 3,
+  cpuChargeMs: 1600,
+  guardDurationMs: 1800,
+  guardCooldownMs: 4000,
+  guardMultiplier: 0.3,
+} as const;
+
+// Every saved point remains useful, including critical stats above the old 40 cap.
+export function getCriticalChance(value: number): number {
+  return 0.05 + Math.sqrt(Math.min(255, Math.max(0, value)) / 255) * 0.5;
+}
+
 export const difficultySettings: Record<
   BattleDifficulty,
   {
@@ -39,6 +57,16 @@ const clampStat = (statName: keyof CharacterStats, value: number) => {
   return Math.min(max, Math.max(1, Math.floor(value)));
 };
 
+// Bounded so fast characters feel different without requiring frantic tapping.
+export function getAttackInterval(speed: number, baseMs: number): number {
+  return Math.round(baseMs * (1.15 - Math.min(255, Math.max(1, speed)) / 255 * 0.45));
+}
+
+export function getBattleExperience(baseExp: number, playerLevel: number, cpuLevel: number): number {
+  const relativeStrength = Math.min(2, Math.max(0.6, 1 + (cpuLevel - playerLevel) / 30));
+  return Math.round(baseExp * relativeStrength);
+}
+
 export function scaleCpuStats(stats: CharacterStats, difficulty: BattleDifficulty): CharacterStats {
   const multiplier = difficultySettings[difficulty].statMultiplier;
 
@@ -61,22 +89,23 @@ export function calculateDamage(params: {
   attackerLevel: number;
   defenderMaxHp: number;
   mashBonus: number;
+  powerMultiplier?: number;
+  damageMultiplier?: number;
+  random?: () => number;
 }): DamageResult {
-  const attackPower = params.attackerStats.attack * 0.32;
-  const defensePower = params.defenderStats.defense * 0.18;
-  const levelBonus = params.attackerLevel * 0.15;
-  const randomBonus = Math.floor(Math.random() * 4) + 2;
-  const rawDamage = attackPower - defensePower + levelBonus + randomBonus;
-  const criticalChance = Math.min(40, params.attackerStats.critical);
-  const critical = Math.random() * 100 < criticalChance;
-  const criticalMultiplier = critical ? 1.35 : 1;
-  const mashMultiplier = 1 + Math.min(0.2, Math.max(0, params.mashBonus));
-  const calculatedDamage = Math.max(
-    3,
-    Math.floor(rawDamage * criticalMultiplier * mashMultiplier),
-  );
-  const maxDamage = Math.max(6, Math.floor(params.defenderMaxHp * 0.08));
-  const damage = Math.max(3, Math.min(calculatedDamage, maxDamage));
+  const random = params.random ?? Math.random;
+  const attackPower = 6 + params.attackerStats.attack * 0.24 + params.attackerLevel * 0.15;
+  // Multiplicative mitigation avoids flattening tank matchups to minimum damage.
+  const defenseMultiplier = 100 / (100 + params.defenderStats.defense * 0.65);
+  const critical = random() < getCriticalChance(params.attackerStats.critical);
+  const rawDamage = attackPower * defenseMultiplier * (0.95 + random() * 0.1)
+    * (critical ? 1.8 : 1)
+    * (1 + Math.min(battleRules.maxTension, Math.max(0, params.mashBonus)))
+    * (params.powerMultiplier ?? 1);
+  // A soft limit preserves growth and criticals while preventing instant KOs.
+  const softLimit = Math.max(12, params.defenderMaxHp * 0.18);
+  const softened = rawDamage <= softLimit ? rawDamage : softLimit + (rawDamage - softLimit) * 0.35;
+  const damage = Math.max(1, Math.floor(softened * (params.damageMultiplier ?? 1)));
 
   return {
     damage,

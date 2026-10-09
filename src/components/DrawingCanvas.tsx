@@ -5,6 +5,7 @@ export type DrawingCanvasHandle = {
   getImageData: () => ImageData | null;
   getResizedDataUrl: () => string | null;
   clear: () => void;
+  getDraftDataUrl: () => string | null;
 };
 
 const CANVAS_SIZE = 512;
@@ -41,6 +42,8 @@ type DrawingTool = "pen" | "eraser" | "fill";
 
 type DrawingCanvasProps = {
   onCanvasChange?: () => void;
+  initialImage?: string;
+  onRestoreError?: () => void;
 };
 
 const getCanvasPoint = (canvas: HTMLCanvasElement, event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -81,7 +84,7 @@ const cloneImageData = (imageData: ImageData) =>
   new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
 
 const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(function DrawingCanvas(
-  { onCanvasChange },
+  { onCanvasChange, initialImage, onRestoreError },
   ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -93,6 +96,23 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(functi
   const [tool, setTool] = useState<DrawingTool>("pen");
   const [toolMessage, setToolMessage] = useState("");
   const [canUndo, setCanUndo] = useState(false);
+  const [expandedColors, setExpandedColors] = useState(false);
+  const readyRef = useRef(!initialImage);
+
+  useEffect(() => {
+    if (!initialImage) return;
+    let active = true;
+    const image = new Image();
+    image.onload = () => {
+      if (!active) return;
+      const context = canvasRef.current?.getContext('2d');
+      if (context) { context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE); context.drawImage(image, 0, 0, CANVAS_SIZE, CANVAS_SIZE); }
+      readyRef.current = true;
+    };
+    image.onerror = () => { if (active) { readyRef.current = true; onRestoreError?.(); } };
+    image.src = initialImage;
+    return () => { active = false; };
+  }, [initialImage]);
 
   const updateCanUndo = () => {
     setCanUndo(historyRef.current.length > 0);
@@ -154,6 +174,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(functi
   }, [canUndo, onCanvasChange]);
 
   useImperativeHandle(ref, () => ({
+    getDraftDataUrl: () => readyRef.current ? canvasRef.current?.toDataURL('image/png') ?? null : null,
     getImageData: () => {
       const canvas = canvasRef.current;
       const context = canvas?.getContext("2d", { willReadFrequently: true });
@@ -192,7 +213,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(functi
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d", { willReadFrequently: true });
 
-    if (!canvas || !context) {
+    if (!canvas || !context || !readyRef.current || isDrawingRef.current) {
       return;
     }
 
@@ -253,6 +274,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(functi
   };
 
   const stopDrawing = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawingRef.current) return;
     const canvas = canvasRef.current;
     if (canvas?.hasPointerCapture(event.pointerId)) {
       canvas.releasePointerCapture(event.pointerId);
@@ -301,7 +323,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(functi
 
       <div className="tool-panel">
         <div className="color-row" aria-label="色変更">
-          {colors.map((item) => (
+          {(expandedColors ? colors : [colors[0], colors[1], colors[3], colors[5], colors[7], colors[8], colors[11], colors[14]]).map((item) => (
             <button
               className={[
                 "color-swatch",
@@ -316,12 +338,14 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(functi
               style={{ backgroundColor: item.value }}
               onClick={() => {
                 setColor(item.value);
-                setTool("pen");
+                if (tool === 'eraser') setTool("pen");
               }}
               aria-label={`${item.label}を選択`}
+              aria-pressed={color === item.value && tool !== 'eraser'}
             />
           ))}
         </div>
+        <button type="button" className="ghost-button palette-toggle" aria-expanded={expandedColors} onClick={() => setExpandedColors(value => !value)}>{expandedColors ? '色をたたむ' : 'すべての色を見る'}</button>
 
         <div className="tool-mode-row" aria-label="ツール切り替え">
           <button
@@ -347,9 +371,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(functi
           </button>
         </div>
 
-        <p className="tool-hint">
-          線で囲ってから塗りつぶすときれいにぬれます。
-        </p>
+        <details className="tool-hint"><summary>塗りつぶしのコツ</summary><p>線で囲ってから塗りつぶすときれいにぬれます。</p></details>
         {toolMessage ? <p className="notice">{toolMessage}</p> : null}
 
         <label className="range-control">

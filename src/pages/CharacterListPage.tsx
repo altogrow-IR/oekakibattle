@@ -1,4 +1,5 @@
 import CharacterCard from "../components/CharacterCard";
+import { useState } from 'react';
 import type { Character } from "../types/character";
 import { deleteCharacter } from "../utils/characterStorage";
 
@@ -6,19 +7,25 @@ type CharacterListPageProps = {
   characters: Character[];
   onCharactersChanged: (characters: Character[]) => void;
   onNavigate: (screen: "home" | "draw" | "battleSetup") => void;
+  saveBlocked?: boolean;
 };
 
 export default function CharacterListPage({
   characters,
   onCharactersChanged,
   onNavigate,
+  saveBlocked = false,
 }: CharacterListPageProps) {
+  const [error, setError] = useState('');
   const removeCharacter = (character: Character) => {
+    if (saveBlocked) { setError('先に成長データを再保存してください。'); return; }
     if (!window.confirm(`${character.name}を削除しますか？`)) {
       return;
     }
 
-    onCharactersChanged(deleteCharacter(character.id));
+    const result = deleteCharacter(character.id);
+    if (result.ok) { onCharactersChanged(result.characters); setError(''); }
+    else setError(result.message);
   };
 
   return (
@@ -32,6 +39,7 @@ export default function CharacterListPage({
           ホームへ
         </button>
       </div>
+      {error ? <p className="notice" role="alert">{error}</p> : null}
 
       {characters.length === 0 ? (
         <section className="empty-state">

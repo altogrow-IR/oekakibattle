@@ -8,6 +8,7 @@ type FighterSpriteProps = {
   side: "player" | "cpu";
   animationState: FighterAnimationState;
   isCharged?: boolean;
+  guarding?: boolean;
 };
 
 export default function FighterSprite({
@@ -15,12 +16,17 @@ export default function FighterSprite({
   side,
   animationState,
   isCharged = false,
+  guarding = false,
 }: FighterSpriteProps) {
   const [imageFailed, setImageFailed] = useState(false);
   const shouldKeepOriginalDirection = side === "cpu" && isCpuOnlyCharacter(character);
 
   return (
     <div className={`fighter-position fighter-position--${side}`}>
+      {guarding ? <div className="fighter-guard" role="img" aria-label="防御中の盾">
+        <svg viewBox="0 0 100 120" aria-hidden="true"><path d="M50 5 L93 23 L88 69 Q80 100 50 115 Q20 100 12 69 L7 23 Z" /><path className="fighter-guard__crest" d="M50 30 V83 M29 53 H71" /></svg>
+        <span>70% 軽減</span>
+      </div> : null}
       <div
         className={[
           "fighter-sprite",

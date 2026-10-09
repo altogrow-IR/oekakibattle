@@ -9,6 +9,7 @@ type StatPanelProps = {
   personality?: CharacterPersonality;
   compact?: boolean;
   showPersonalityDetails?: boolean;
+  gains?: boolean;
 };
 
 const statItems: Array<{ key: keyof CharacterStats; label: string }> = [
@@ -24,6 +25,7 @@ export default function StatPanel({
   personality,
   compact = false,
   showPersonalityDetails = false,
+  gains = false,
 }: StatPanelProps) {
   return (
     <>
@@ -39,7 +41,7 @@ export default function StatPanel({
         {statItems.map((item) => (
           <div className="stat-item" key={item.key}>
             <dt>{item.label}</dt>
-            <dd>{stats[item.key]}</dd>
+            <dd>{gains ? '+' : ''}{stats[item.key]}</dd>
           </div>
         ))}
       </dl>

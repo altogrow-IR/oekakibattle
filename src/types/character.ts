@@ -25,4 +25,5 @@ export type Character = {
   createdAt?: string;
   updatedAt?: string;
   hpScaleVersion?: number;
+  defeatedCpuIds?: string[];
 };

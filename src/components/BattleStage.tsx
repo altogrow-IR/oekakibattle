@@ -1,10 +1,11 @@
 import type { CSSProperties } from "react";
-import type { BattleResult, DamagePopup as DamagePopupType, FighterAnimationState } from "../types/battle";
+import type { BattleResult, DamagePopup as DamagePopupType, FighterAnimationState, CpuCharge, CombatEffect } from "../types/battle";
 import type { Character } from "../types/character";
 import type { BattleCharacter } from "../types/cpuCharacter";
 import DamagePopup from "./DamagePopup";
 import FighterSprite from "./FighterSprite";
 import HitEffect from "./HitEffect";
+import CombatEffectView from './CombatEffectView';
 
 type HitEffectState = {
   id: string;
@@ -23,6 +24,9 @@ type BattleStageProps = {
   statusMessage: string;
   result: BattleResult | null;
   isTensionMax: boolean;
+  guarding: boolean;
+  cpuCharge: CpuCharge | null;
+  combatEffect: CombatEffect | null;
 };
 
 export default function BattleStage({
@@ -36,6 +40,9 @@ export default function BattleStage({
   statusMessage,
   result,
   isTensionMax,
+  guarding,
+  cpuCharge,
+  combatEffect,
 }: BattleStageProps) {
   const stageStyle = {
     "--battle-background-image": `url("${backgroundImage}")`,
@@ -43,8 +50,11 @@ export default function BattleStage({
 
   return (
     <section className="battle-stage" style={stageStyle}>
-      <div className="battle-status-message" aria-live="polite">
-        {statusMessage}
+      <div className={`battle-status-message ${cpuCharge && !result ? 'battle-status-message--charging' : ''}`} aria-live="polite">
+        {cpuCharge && !result ? `⚠ ${cpuCharge.name} · ${cpuCharge.hits > 1 ? `${cpuCharge.hits}連撃` : '一撃'}` : statusMessage}
+        {cpuCharge && !result ? <div key={cpuCharge.id} className="cpu-charge-track" data-duration-ms={cpuCharge.durationMs} aria-label={`大技発動まで${cpuCharge.durationMs / 1000}秒`}>
+          <div className="cpu-charge-fill" style={{ '--combat-duration': `${cpuCharge.durationMs}ms` } as CSSProperties} />
+        </div> : null}
       </div>
 
       <FighterSprite
@@ -52,8 +62,10 @@ export default function BattleStage({
         side="player"
         animationState={playerAnimation}
         isCharged={isTensionMax}
+        guarding={guarding && !result}
       />
-      <FighterSprite character={cpu} side="cpu" animationState={cpuAnimation} />
+      <FighterSprite character={cpu} side="cpu" animationState={cpuAnimation} isCharged={Boolean(cpuCharge) && !result} />
+      {combatEffect && !result ? <CombatEffectView key={combatEffect.id} effect={combatEffect} /> : null}
 
       {damagePopups.map((popup) => (
         <DamagePopup key={popup.id} popup={popup} />

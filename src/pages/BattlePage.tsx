@@ -3,16 +3,21 @@ import BattleHud from "../components/BattleHud";
 import BattleLog from "../components/BattleLog";
 import BattleStage from "../components/BattleStage";
 import StatPanel from "../components/StatPanel";
-import TensionGauge from "../components/TensionGauge";
+import ExperienceBar from '../components/ExperienceBar';
+import { nextChallenge } from '../utils/progression';
+import BattleControls from "../components/BattleControls";
 import { cpuOnlyCharacters } from "../data/cpuOnlyCharacters";
+import { getCpuBattleStyle, getCpuMove } from '../data/cpuBattleStyles';
 import type {
   BattleResult,
   BattleSetup,
   DamagePopup,
   FighterAnimationState,
+  CpuCharge,
+  CombatEffect,
 } from "../types/battle";
 import type { Character } from "../types/character";
-import { calculateDamage, difficultySettings, getBattleMaxHp, scaleCpuStats } from "../utils/battle";
+import { battleRules, calculateDamage, difficultySettings, getBattleMaxHp, scaleCpuStats, getAttackInterval, getBattleExperience } from "../utils/battle";
 import { getBattleBackground } from "../utils/battleBackgroundStorage";
 import { addExperience } from "../utils/level";
 
@@ -21,6 +26,8 @@ type BattlePageProps = {
   setup: BattleSetup;
   onBattleResult: (result: BattleResult) => void;
   onNavigate: (screen: "home" | "list" | "battleSetup") => void;
+  onRematch: () => void;
+  saveBlocked: boolean;
 };
 
 type HitEffectState = {
@@ -30,7 +37,6 @@ type HitEffectState = {
 };
 
 const maxLogCount = 8;
-const attackCooldownMs = 450;
 
 const createLog = (current: string[], next: string[]) => [...next, ...current].slice(0, maxLogCount);
 
@@ -42,7 +48,7 @@ const createId = (prefix: string) => {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 };
 
-export default function BattlePage({ characters, setup, onBattleResult, onNavigate }: BattlePageProps) {
+export default function BattlePage({ characters, setup, onBattleResult, onNavigate, onRematch, saveBlocked }: BattlePageProps) {
   const player = characters.find((character) => character.id === setup.playerCharacterId);
   const cpuBase =
     characters.find((character) => character.id === setup.cpuCharacterId) ??
@@ -52,6 +58,9 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
     [cpuBase, setup.difficulty],
   );
   const settings = difficultySettings[setup.difficulty];
+  const cpuStyle = getCpuBattleStyle(setup.cpuCharacterId);
+  const attackCooldownMs = getAttackInterval(player?.stats.speed ?? 1, 450);
+  const cpuIntervalMs = Math.round(getAttackInterval(cpuStats?.speed ?? 1, settings.attackIntervalMs) * cpuStyle.intervalMultiplier);
   const computedPlayerMaxHp = player ? getBattleMaxHp(player.stats.hp) : 1;
   const computedCpuMaxHp = cpuStats ? getBattleMaxHp(cpuStats.hp) : 1;
   const [playerBattleMaxHp, setPlayerBattleMaxHp] = useState(computedPlayerMaxHp);
@@ -69,10 +78,34 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
   const [hitEffects, setHitEffects] = useState<HitEffectState[]>([]);
   const [backgroundImage, setBackgroundImage] = useState(getBattleBackground);
   const [isCoolingDown, setIsCoolingDown] = useState(false);
+  const [cpuCharging, setCpuCharging] = useState(false);
+  const [cpuCharge, setCpuCharge] = useState<CpuCharge | null>(null);
+  const [combatEffect, setCombatEffect] = useState<CombatEffect | null>(null);
+  const [guarding, setGuarding] = useState(false);
+  const [guardReady, setGuardReady] = useState(true);
+  const cpuChargingRef = useRef(false);
+  const cpuAttackCountRef = useRef(0);
+  const cpuMoveCycleRef = useRef(0);
+  const chargeTokenRef = useRef(0);
+  const guardUntilRef = useRef(0);
+  const guardReadyAtRef = useRef(0);
   const endedRef = useRef(false);
+  const playerHpRef = useRef(computedPlayerMaxHp);
+  const cpuHpRef = useRef(computedCpuMaxHp);
+  const timersRef = useRef<number[]>([]);
+  const schedule = useCallback((callback: () => void, delay: number) => {
+    const id = window.setTimeout(() => { timersRef.current = timersRef.current.filter(timer => timer !== id); callback(); }, delay);
+    timersRef.current.push(id);
+  }, []);
   const lastAttackAtRef = useRef(0);
   const mashBonusRef = useRef(0);
   const cooldownTimerRef = useRef<number | null>(null);
+
+  const showCombatEffect = useCallback((kind: CombatEffect['kind'], label: string) => {
+    const effect = { id: createId('combat'), kind, label };
+    setCombatEffect(effect);
+    schedule(() => setCombatEffect(current => current?.id === effect.id ? null : current), 900);
+  }, [schedule]);
 
   const resetAnimations = useCallback(() => {
     if (!endedRef.current) {
@@ -100,6 +133,16 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
     mashBonusRef.current = 0;
     endedRef.current = false;
     lastAttackAtRef.current = 0;
+    cpuChargingRef.current = false;
+    cpuAttackCountRef.current = 0;
+    cpuMoveCycleRef.current = 0;
+    guardUntilRef.current = 0;
+    guardReadyAtRef.current = 0;
+    setCpuCharging(false);
+    setCpuCharge(null);
+    setCombatEffect(null);
+    setGuarding(false);
+    setGuardReady(true);
   }, [setup.cpuCharacterId, setup.difficulty, setup.playerCharacterId]);
 
   useEffect(() => {
@@ -107,6 +150,7 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
       if (cooldownTimerRef.current) {
         window.clearTimeout(cooldownTimerRef.current);
       }
+      timersRef.current.forEach(window.clearTimeout);
     };
   }, []);
 
@@ -117,8 +161,17 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
       }
 
       endedRef.current = true;
-      const expGained = outcome === "win" ? settings.winExp : settings.loseExp;
+      cpuChargingRef.current = false;
+      chargeTokenRef.current += 1;
+      setCpuCharging(false);
+      setCpuCharge(null);
+      setGuarding(false);
+      setCombatEffect(null);
+      const firstVictory = outcome === 'win' && Boolean(cpuBase && 'isCpuOnly' in cpuBase) && !player.defeatedCpuIds?.includes(setup.cpuCharacterId);
+      const firstVictoryBonus = firstVictory ? 50 : 0;
+      const expGained = (outcome === 'win' ? getBattleExperience(settings.winExp, player.level, cpuBase?.level ?? 1) : settings.loseExp) + firstVictoryBonus;
       const levelResult = addExperience(player, expGained);
+      if (firstVictory) levelResult.character.defeatedCpuIds = [...(player.defeatedCpuIds ?? []), setup.cpuCharacterId];
       const nextResult: BattleResult = {
         outcome,
         expGained,
@@ -127,6 +180,8 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
         levelAfter: levelResult.levelAfter,
         statGains: levelResult.statGains,
         updatedCharacter: levelResult.character,
+        firstVictory,
+        firstVictoryBonus,
       };
 
       setStatusMessage(outcome === "win" ? "勝利！" : "敗北……");
@@ -135,9 +190,9 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
       setLogs((current) => createLog(current, [outcome === "win" ? "勝利！" : "敗北……"]));
       setResult(nextResult);
       onBattleResult(nextResult);
-      window.setTimeout(() => setShowResultPanel(true), 1700);
+      schedule(() => { setShowResultPanel(true); requestAnimationFrame(() => document.getElementById('battle-result')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }, 1700);
     },
-    [onBattleResult, player, settings.loseExp, settings.winExp],
+    [onBattleResult, player, cpuBase, setup.cpuCharacterId, settings.loseExp, settings.winExp, schedule],
   );
 
   const addVisualHit = useCallback((target: "player" | "cpu", amount: number, critical: boolean) => {
@@ -155,17 +210,17 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
       },
     ]);
     setHitEffects((current) => [...current, { id: effectId, target, critical }]);
-    window.setTimeout(
+    schedule(
       () => setDamagePopups((current) => current.filter((popup) => popup.id !== popupId)),
       1100,
     );
-    window.setTimeout(
+    schedule(
       () => setHitEffects((current) => current.filter((effect) => effect.id !== effectId)),
       520,
     );
-  }, []);
+  }, [schedule]);
 
-  const executeCpuAttack = useCallback(() => {
+  const executeCpuHit = useCallback((powerMultiplier: number, moveName?: string) => {
     if (!player || !cpuBase || !cpuStats || endedRef.current) {
       return;
     }
@@ -176,37 +231,81 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
       attackerLevel: cpuBase.level,
       defenderMaxHp: playerBattleMaxHp,
       mashBonus: 0,
+      powerMultiplier,
+      damageMultiplier: Date.now() < guardUntilRef.current ? battleRules.guardMultiplier : 1,
     });
 
     setCpuAnimation("attack");
-    setPlayerAnimation("hit");
+    const guarded = Date.now() < guardUntilRef.current;
+    if (!guarded) setPlayerAnimation("hit");
     addVisualHit("player", attackResult.damage, attackResult.critical);
-    setStatusMessage(attackResult.critical ? "CPUのクリティカル！" : "CPUのこうげき！");
+    setStatusMessage(guarded ? 'まもった！ ダメージ軽減！' : moveName ? `CPUの大技！ ${moveName}` : attackResult.critical ? "CPUのクリティカル！" : "CPUのこうげき！");
+    if (guarded) showCombatEffect('guard-hit', 'ガード成功！');
+    else if (moveName) showCombatEffect('cpu-special', moveName);
     setLogs((current) =>
       createLog(current, [
-        `${cpuBase.name}のこうげき！`,
+        `${cpuBase.name}の${moveName ?? 'こうげき'}！${guarded ? ' まもるで軽減！' : ''}`,
         `${player.name}に${attackResult.damage}ダメージ！`,
         ...(attackResult.critical ? ["クリティカル！"] : []),
       ]),
     );
 
-    setPlayerHp((currentHp) => {
-      const nextHp = Math.max(0, currentHp - attackResult.damage);
-      if (nextHp <= 0) {
-        finishBattle("lose");
-      }
-      return nextHp;
-    });
-    window.setTimeout(resetAnimations, 620);
-  }, [addVisualHit, cpuBase, cpuStats, finishBattle, player, playerBattleMaxHp, resetAnimations]);
+    playerHpRef.current = Math.max(0, playerHpRef.current - attackResult.damage);
+    setPlayerHp(playerHpRef.current);
+    if (playerHpRef.current === 0) finishBattle('lose');
+    schedule(resetAnimations, 620);
+  }, [addVisualHit, cpuBase, cpuStats, finishBattle, player, playerBattleMaxHp, resetAnimations, schedule, showCombatEffect]);
 
-  const attack = useCallback(() => {
+  const executeCpuAttack = useCallback(() => {
+    if (endedRef.current || cpuChargingRef.current) return;
+    const move = getCpuMove(cpuStyle, cpuMoveCycleRef.current);
+    if (cpuAttackCountRef.current >= move.normalAttacks) {
+      cpuAttackCountRef.current = 0;
+      cpuChargingRef.current = true;
+      setCpuCharging(true);
+      setStatusMessage(`CPUが大技をためている！ ${move.name}`);
+      const token = ++chargeTokenRef.current;
+      cpuMoveCycleRef.current += 1;
+      setCpuCharge({ id: token, name: move.name, durationMs: move.chargeMs, hits: move.hitMultipliers.length });
+      schedule(() => {
+        if (endedRef.current || !cpuChargingRef.current || token !== chargeTokenRef.current) return;
+        setCpuCharging(false);
+        setCpuCharge(null);
+        move.hitMultipliers.forEach((multiplier, index) => {
+          const hit = () => {
+            if (endedRef.current || !cpuChargingRef.current || token !== chargeTokenRef.current) return;
+            executeCpuHit(multiplier, `${move.name}${move.hitMultipliers.length > 1 ? ` ${index + 1}/${move.hitMultipliers.length}` : ''}`);
+            if (index === move.hitMultipliers.length - 1) cpuChargingRef.current = false;
+          };
+          if (index === 0) hit();
+          else schedule(hit, index * move.hitGapMs);
+        });
+      }, move.chargeMs);
+      return;
+    }
+    cpuAttackCountRef.current += 1;
+    executeCpuHit(cpuStyle.normalMultiplier);
+  }, [cpuStyle, executeCpuHit, schedule]);
+
+  const guard = useCallback(() => {
+    const now = Date.now();
+    if (endedRef.current || now < guardReadyAtRef.current) return;
+    guardUntilRef.current = now + battleRules.guardDurationMs;
+    guardReadyAtRef.current = now + battleRules.guardCooldownMs;
+    setGuarding(true);
+    setGuardReady(false);
+    schedule(() => setGuarding(false), battleRules.guardDurationMs);
+    schedule(() => setGuardReady(true), battleRules.guardCooldownMs);
+  }, [schedule]);
+
+  const executePlayerAttack = useCallback((special: boolean) => {
     if (!player || !cpuStats || endedRef.current || result) {
       return;
     }
 
     const now = Date.now();
-    mashBonusRef.current = Math.min(0.2, mashBonusRef.current + 0.03);
+    if (special && mashBonusRef.current < battleRules.maxTension) return;
+    if (!special) mashBonusRef.current = Math.min(battleRules.maxTension, mashBonusRef.current + battleRules.tensionPerTap);
     setMashBonus(mashBonusRef.current);
 
     if (now - lastAttackAtRef.current < attackCooldownMs) {
@@ -214,6 +313,17 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
     }
 
     lastAttackAtRef.current = now;
+    const interrupted = special && cpuChargingRef.current;
+    if (special) {
+      mashBonusRef.current = 0;
+      setMashBonus(0);
+      if (interrupted) {
+        cpuChargingRef.current = false;
+        chargeTokenRef.current += 1;
+        setCpuCharging(false);
+        setCpuCharge(null);
+      }
+    }
     setIsCoolingDown(true);
 
     if (cooldownTimerRef.current) {
@@ -231,42 +341,45 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
       attackerLevel: player.level,
       defenderMaxHp: cpuBattleMaxHp,
       mashBonus: mashBonusRef.current,
+      powerMultiplier: special ? battleRules.specialMultiplier : 1,
     });
 
     setPlayerAnimation("attack");
     setCpuAnimation("hit");
     addVisualHit("cpu", attackResult.damage, attackResult.critical);
-    setStatusMessage(attackResult.critical ? "クリティカル！" : "こうげき！");
+    if (special) showCombatEffect(interrupted ? 'interrupt' : 'special', interrupted ? '大技 BREAK！' : '必殺・ラクガキ斬り！');
+    setStatusMessage(interrupted ? '必殺技！ CPUの大技を中断！' : special ? '必殺技！' : attackResult.critical ? "クリティカル！" : "こうげき！");
     setLogs((current) =>
       createLog(current, [
-        `${player.name}がこうげき！`,
+        `${player.name}の${special ? '必殺技' : 'こうげき'}！${interrupted ? ' CPUの大技を中断！' : ''}`,
         `CPUに${attackResult.damage}ダメージ！`,
         ...(attackResult.critical ? ["クリティカル！"] : []),
       ]),
     );
 
-    setCpuHp((currentHp) => {
-      const nextHp = Math.max(0, currentHp - attackResult.damage);
-      if (nextHp <= 0) {
-        finishBattle("win");
-      }
-      return nextHp;
-    });
-    window.setTimeout(resetAnimations, 620);
-  }, [addVisualHit, cpuBattleMaxHp, cpuStats, finishBattle, player, resetAnimations, result]);
+    cpuHpRef.current = Math.max(0, cpuHpRef.current - attackResult.damage);
+    setCpuHp(cpuHpRef.current);
+    if (cpuHpRef.current === 0) finishBattle('win');
+    schedule(resetAnimations, 620);
+  }, [addVisualHit, cpuBattleMaxHp, cpuStats, finishBattle, player, resetAnimations, result, attackCooldownMs, schedule, showCombatEffect]);
+
+  const attack = useCallback(() => executePlayerAttack(false), [executePlayerAttack]);
+  const specialAttack = useCallback(() => executePlayerAttack(true), [executePlayerAttack]);
 
   useEffect(() => {
     if (!player || !cpuBase || !cpuStats || result) {
       return;
     }
 
-    const cpuTimer = window.setInterval(executeCpuAttack, settings.attackIntervalMs);
+    const cpuTimer = window.setInterval(executeCpuAttack, cpuIntervalMs);
     const mashTimer = window.setInterval(() => {
       if (endedRef.current) {
         return;
       }
 
-      mashBonusRef.current = Math.max(0, mashBonusRef.current - 0.02);
+      // Full tension is held so the player can choose when to interrupt a big move.
+      if (mashBonusRef.current >= battleRules.maxTension) return;
+      mashBonusRef.current = Math.max(0, mashBonusRef.current - battleRules.tensionDecay);
       setMashBonus(mashBonusRef.current);
     }, 500);
 
@@ -274,7 +387,7 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
       window.clearInterval(cpuTimer);
       window.clearInterval(mashTimer);
     };
-  }, [cpuBase, cpuStats, executeCpuAttack, player, result, settings.attackIntervalMs]);
+  }, [cpuBase, cpuStats, executeCpuAttack, player, result, cpuIntervalMs]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -314,7 +427,7 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
     );
   }
 
-  const tensionMax = mashBonus >= 0.2;
+  const tensionMax = mashBonus >= battleRules.maxTension;
 
   return (
     <main className="page battle-page">
@@ -351,49 +464,43 @@ export default function BattlePage({ characters, setup, onBattleResult, onNaviga
         statusMessage={statusMessage}
         result={result}
         isTensionMax={tensionMax}
+        guarding={guarding}
+        cpuCharge={cpuCharge}
+        combatEffect={combatEffect}
       />
 
-      <div className="battle-controls">
-        <TensionGauge mashBonus={mashBonus} />
-        <button
-          className={[
-            "attack-button",
-            isCoolingDown ? "is-cooling" : "",
-            tensionMax ? "is-tension-max" : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
-          type="button"
-          onClick={attack}
-          disabled={Boolean(result)}
-          aria-label="こうげき。SpaceキーまたはEnterキーでも実行できます。"
-        >
-          <span>こうげき</span>
-        </button>
-      </div>
+      {!result ? <BattleControls tension={mashBonus} coolingDown={isCoolingDown}
+        guarding={guarding} guardReady={guardReady} charging={cpuCharging}
+        onAttack={attack} onSpecial={specialAttack} onGuard={guard} /> : null}
+      {!result ? <p className="attack-guide">すばやさで攻撃間隔が変化 · 自分 {(attackCooldownMs / 1000).toFixed(2)}秒 / CPU {(cpuIntervalMs / 1000).toFixed(2)}秒</p> : null}
 
       <details className="detail-log">
         <summary>詳細ログ</summary>
+        <p className="cpu-style-hint">{cpuStyle.label}：{cpuStyle.hint}</p>
         <BattleLog logs={logs} />
       </details>
 
       {result && showResultPanel ? (
-        <section className={result.outcome === "win" ? "result-banner is-win" : "result-banner is-lose"}>
+        <section id="battle-result" className={result.outcome === "win" ? "result-banner is-win" : "result-banner is-lose"}>
           <p className="eyebrow">Battle Result</p>
           <h2>{result.outcome === "win" ? "勝利！" : "敗北……"}</h2>
           <p>{result.expGained}経験値を獲得しました。</p>
+          {result.firstVictory ? <p className="medal-reward">🏅 {cpuBase.name} 初勝利！ メダル獲得・ボーナス {result.firstVictoryBonus} EXP</p> : null}
+          <ExperienceBar character={result.updatedCharacter} />
+          <p>{nextChallenge(result.updatedCharacter) ? `次の目標：${nextChallenge(result.updatedCharacter)?.name}に勝とう！` : '全メダル獲得！ 強い難易度にも挑戦しよう'}</p>
           {result.leveledUp ? (
             <div className="level-up-box">
               <h3>レベルアップ！ Lv.{result.levelBefore} → Lv.{result.levelAfter}</h3>
-              <StatPanel stats={result.statGains} />
+              <StatPanel stats={result.statGains} gains />
             </div>
           ) : (
             <p>次の勝負でさらに成長しましょう。</p>
           )}
           <div className="result-actions">
-            <button className="primary-button" type="button" onClick={() => onNavigate("battleSetup")}>
-              もう一度戦う
+            <button className="primary-button" type="button" disabled={saveBlocked} onClick={onRematch}>
+              同じ相手と再戦
             </button>
+            <button className="secondary-button" type="button" onClick={() => onNavigate('battleSetup')}>相手を変える</button>
             <button className="secondary-button" type="button" onClick={() => onNavigate("list")}>
               キャラクター一覧へ戻る
             </button>
